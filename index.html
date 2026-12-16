@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Sandlot Slugger</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b2e13; color: #e8f5e9; font-family: system-ui, sans-serif; }
+  #wrap { min-height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  canvas { max-width: 100%; max-height: 86vh; height: auto; border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.5); touch-action: none; cursor: pointer; }
+  #help { margin: 10px 12px; font-size: 14px; opacity: .85; text-align: center; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c" width="480" height="640"></canvas>
+  <p id="help">Press SPACE, click or tap to swing. Let the bad pitches go by.</p>
+</div>
+<script>
+(function () {
+  "use strict";
+  const cv = document.getElementById("c");
+  const g = cv.getContext("2d");
+  const W = 480, H = 640;
+  const MOUND = { x: 240, y: 330 };
+  const PLATE = { x: 240, y: 570 };
+  const BASES = [{ x: 400, y: 410 }, { x: 240, y: 255 }, { x: 80, y: 410 }];
+  const INNINGS = 3;
+  const ZONE = 26;
+  const PITCHES = [
+    { name: "Fastball", d: 620, curve: 0 },
+    { name: "Changeup", d: 1000, curve: 0 },
+    { name: "Curveball", d: 820, curve: 38 }
+  ];
+
+  let best = 0;
+  try { best = Number(localStorage.getItem("slugger_best") || 0); } catch (e) { best = 0; }
+
+  let S = null;
+  let now = 0;
+
+  function newGame() {
+    S = {
+      mode: "menu", inning: 1, outs: 0, strikes: 0, balls: 0, runs: 0,
+      bases: [false, false, false], msg: "", next: 0,
+      pitch: null, swingAt: -9999, fly: null, lastPitch: ""
+    };
+  }
+
+  function startWindup() {
+    S.mode = "windup";
+    S.pitch = null;
+    S.fly = null;
+    S.next = now + 700 + Math.random() * 900;
+  }
+
+  function throwPitch() {
+    const t = PITCHES[Math.floor(Math.random() * PITCHES.length)];
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const off = Math.random() < 0.3 ? side * (42 + Math.random() * 14) : (Math.random() * 2 - 1) * 20;
+    S.pitch = { t0: now, d: t.d, curve: t.curve * (Math.random() < 0.5 ? -1 : 1), off: off };
+    S.lastPitch = t.name;
+    S.mode = "pitch";
+  }
+
+  function ballPos(p) {
+    return {
+      x: MOUND.x + S.pitch.off * p + S.pitch.curve * Math.sin(Math.PI * Math.min(p, 1)),
+      y: MOUND.y + (PLATE.y - MOUND.y) * p,
+      r: 3 + 7 * Math.min(p, 1.1)
+    };
+  }
+
+  function show(text) {
+    S.msg = text;
+    S.mode = "result";
+    S.pitch = null;
+    S.next = now + 1300;
+  }
+
+  function resetCount() { S.strikes = 0; S.balls = 0; }
+
+  function out(text) {
+    S.outs++;
+    resetCount();
+    if (S.outs >= 3) {
+      S.outs = 0;
+      S.bases = [false, false, false];
+      S.inning++;
+      text += " - side retired";
+    }
+    show(text);
+  }
+
+  function strike(text) {
+    S.strikes++;
+    if (S.strikes >= 3) { out("Strike three!"); } else { show(text); }
+  }
+
+  function foul() {
+    if (S.strikes < 2) { S.strikes++; }
+    show("Foul ball");
+  }
+
+  function ball() {
+    S.balls++;
+    if (S.balls < 4) { show("Ball"); return; }
+    const b = S.bases;
+    if (b[0] && b[1] && b[2]) { S.runs++; }
+    if (b[0] && b[1]) { b[2] = true; }
+    if (b[0]) { b[1] = true; }
+    b[0] = true;
+    resetCount();
+    show("Ball four - take your base");
+  }
+
+  function hit(n, text) {
+    const b = S.bases;
+    for (let i = 2; i >= 0; i--) {
+      if (b[i]) {
+        b[i] = false;
+        if (i + n >= 3) { S.runs++; } else { b[i + n] = true; }
+      }
+    }
+    if (n >= 4) { S.runs++; } else { b[n - 1] = true; }
+    resetCount();
+    show(text);
+  }
+
+  function launch(x1, y1) {
+    const p = ballPos((now - S.pitch.t0) / S.pitch.d);
+    S.fly = { t0: now, x0: p.x, y0: p.y, x1: x1, y1: y1, dur: 900 };
+  }
+
+  function swing() {
+    if (S.mode === "menu") { startWindup(); return; }
+    if (S.mode === "over") {
+      if (now >= S.next) { newGame(); startWindup(); }
+      return;
+    }
+    if (S.mode !== "pitch") { return; }
+    S.swingAt = now;
+    const p = (now - S.pitch.t0) / S.pitch.d;
+    const err = Math.abs(p - 1) * S.pitch.d;
+    const inZone = Math.abs(S.pitch.off) <= ZONE;
+    const spray = 80 + Math.random() * 320;
+    if (!inZone || err > 170) { strike("Swing and a miss"); return; }
+    if (err <= 30) { launch(spray, -30); hit(4, "HOME RUN!"); return; }
+    if (err <= 75) {
+      launch(spray, 90);
+      if (Math.random() < 0.2) { hit(3, "Triple!"); } else { hit(2, "Double!"); }
+      return;
+    }
+    if (err <= 125) { launch(spray, 210); hit(1, "Single"); return; }
+    if (Math.random() < 0.5) {
+      launch(p < 1 ? 470 : 10, 330);
+      foul();
+    } else if (Math.random() < 0.5) {
+      launch(spray, 160);
+      out("Fly out");
+    } else {
+      launch(spray, 320);
+      out("Ground out");
+    }
+  }
+
+  function update() {
+    if (S.mode === "windup" && now >= S.next) { throwPitch(); }
+    else if (S.mode === "pitch") {
+      if ((now - S.pitch.t0) / S.pitch.d >= 1.12) {
+        if (Math.abs(S.pitch.off) <= ZONE) { strike("Called strike"); } else { ball(); }
+      }
+    } else if (S.mode === "result" && now >= S.next) {
+      if (S.inning > INNINGS) {
+        S.mode = "over";
+        S.next = now + 700;
+        if (S.runs > best) {
+          best = S.runs;
+          try { localStorage.setItem("slugger_best", String(best)); } catch (e) { /* storage unavailable */ }
+        }
+      } else {
+        startWindup();
+      }
+    }
+  }
+
+  function text(str, x, y, size, color, align) {
+    g.font = "bold " + size + "px system-ui, sans-serif";
+    g.textAlign = align || "center";
+    g.fillStyle = color || "#fff";
+    g.fillText(str, x, y);
+  }
+
+  function diamond(x, y, r, fill) {
+    g.beginPath();
+    g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x, y + r); g.lineTo(x - r, y);
+    g.closePath();
+    g.fillStyle = fill;
+    g.fill();
+    g.strokeStyle = "#333";
+    g.lineWidth = 1.5;
+    g.stroke();
+  }
+
+  function drawField() {
+    g.fillStyle = "#2e7d32";
+    g.fillRect(0, 0, W, H);
+    g.fillStyle = "#388e3c";
+    g.beginPath();
+    g.arc(240, 600, 520, Math.PI * 1.2, Math.PI * 1.8);
+    g.lineTo(240, 600);
+    g.closePath();
+    g.fill();
+    g.fillStyle = "#b9824a";
+    g.beginPath();
+    g.moveTo(PLATE.x, PLATE.y + 30);
+    g.lineTo(BASES[0].x + 30, BASES[0].y);
+    g.lineTo(BASES[1].x, BASES[1].y - 30);
+    g.lineTo(BASES[2].x - 30, BASES[2].y);
+    g.closePath();
+    g.fill();
+    g.fillStyle = "#43a047";
+    g.beginPath();
+    g.moveTo(PLATE.x, PLATE.y - 40);
+    g.lineTo(BASES[0].x - 45, BASES[0].y);
+    g.lineTo(BASES[1].x, BASES[1].y + 40);
+    g.lineTo(BASES[2].x + 45, BASES[2].y);
+    g.closePath();
+    g.fill();
+    g.fillStyle = "#b9824a";
+    g.beginPath();
+    g.ellipse(MOUND.x, MOUND.y + 14, 34, 16, 0, 0, Math.PI * 2);
+    g.fill();
+    for (let i = 0; i < 3; i++) {
+      diamond(BASES[i].x, BASES[i].y, 13, S.bases[i] ? "#ffd54f" : "#fafafa");
+    }
+    g.strokeStyle = "rgba(255,255,255,.55)";
+    g.lineWidth = 2;
+    g.strokeRect(PLATE.x - ZONE, PLATE.y - 16, ZONE * 2, 32);
+    g.fillStyle = "#fafafa";
+    g.beginPath();
+    g.moveTo(PLATE.x - 14, PLATE.y + 22); g.lineTo(PLATE.x + 14, PLATE.y + 22);
+    g.lineTo(PLATE.x + 14, PLATE.y + 32); g.lineTo(PLATE.x, PLATE.y + 42); g.lineTo(PLATE.x - 14, PLATE.y + 32);
+    g.closePath();
+    g.fill();
+  }
+
+  function drawPitcher() {
+    const lift = S.mode === "windup" ? Math.sin(now / 120) * 3 : 0;
+    g.fillStyle = "#1565c0";
+    g.fillRect(MOUND.x - 9, MOUND.y - 22 + lift, 18, 30);
+    g.fillStyle = "#ffcc80";
+    g.beginPath();
+    g.arc(MOUND.x, MOUND.y - 30 + lift, 9, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#0d47a1";
+    g.fillRect(MOUND.x - 10, MOUND.y - 40 + lift, 20, 6);
+  }
+
+  function drawBatter() {
+    const px = PLATE.x - 52, py = PLATE.y + 6;
+    g.fillStyle = "#c62828";
+    g.fillRect(px - 10, py - 26, 20, 40);
+    g.fillStyle = "#ffcc80";
+    g.beginPath();
+    g.arc(px, py - 36, 10, 0, Math.PI * 2);
+    g.fill();
+    const k = Math.min(1, Math.max(0, (now - S.swingAt) / 140));
+    const back = (now - S.swingAt) > 420;
+    const a = back ? -2.1 : -2.1 + 2.9 * k;
+    g.strokeStyle = "#d7b98e";
+    g.lineWidth = 6;
+    g.lineCap = "round";
+    g.beginPath();
+    g.moveTo(px + 8, py - 12);
+    g.lineTo(px + 8 + Math.cos(a) * 58, py - 12 + Math.sin(a) * 58);
+    g.stroke();
+  }
+
+  function drawBall() {
+    let x, y, r;
+    if (S.fly) {
+      const k = (now - S.fly.t0) / S.fly.dur;
+      if (k >= 1) { return; }
+      x = S.fly.x0 + (S.fly.x1 - S.fly.x0) * k;
+      y = S.fly.y0 + (S.fly.y1 - S.fly.y0) * k;
+      r = 10 - 6 * k;
+    } else if (S.mode === "pitch") {
+      const p = ballPos((now - S.pitch.t0) / S.pitch.d);
+      x = p.x; y = p.y; r = p.r;
+    } else {
+      return;
+    }
+    g.fillStyle = "rgba(0,0,0,.25)";
+    g.beginPath();
+    g.ellipse(x + 3, y + 6, r, r * 0.5, 0, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#fff";
+    g.beginPath();
+    g.arc(x, y, r, 0, Math.PI * 2);
+    g.fill();
+    g.strokeStyle = "#c62828";
+    g.lineWidth = 1;
+    g.stroke();
+  }
+
+  function drawHud() {
+    g.fillStyle = "rgba(0,0,0,.6)";
+    g.fillRect(0, 0, W, 64);
+    text("INNING " + Math.min(S.inning, INNINGS) + " / " + INNINGS, 14, 26, 16, "#fff", "left");
+    text("RUNS " + S.runs, W - 14, 26, 20, "#ffd54f", "right");
+    text("BEST " + best, W - 14, 50, 13, "#cfd8dc", "right");
+    text("B " + S.balls + "   S " + S.strikes, 14, 50, 15, "#cfd8dc", "left");
+    text("OUT", 190, 50, 13, "#cfd8dc", "left");
+    for (let i = 0; i < 2; i++) {
+      g.beginPath();
+      g.arc(236 + i * 20, 45, 7, 0, Math.PI * 2);
+      g.fillStyle = i < S.outs ? "#ef5350" : "#455a64";
+      g.fill();
+    }
+  }
+
+  function panel(lines) {
+    g.fillStyle = "rgba(0,0,0,.72)";
+    g.fillRect(40, 150, W - 80, 60 + lines.length * 34);
+    for (let i = 0; i < lines.length; i++) {
+      text(lines[i][0], W / 2, 200 + i * 34, lines[i][1], lines[i][2]);
+    }
+  }
+
+  function draw() {
+    drawField();
+    drawPitcher();
+    drawBatter();
+    drawBall();
+    drawHud();
+    if (S.mode === "result") {
+      g.fillStyle = "rgba(0,0,0,.65)";
+      g.fillRect(50, 96, W - 100, 62);
+      text(S.msg, W / 2, 128, 24, "#fff");
+      text(S.lastPitch, W / 2, 148, 13, "#b0bec5");
+    } else if (S.mode === "menu") {
+      panel([
+        ["SANDLOT SLUGGER", 34, "#ffd54f"],
+        ["Swing as the ball crosses the plate.", 16, "#fff"],
+        ["Perfect timing is a home run.", 16, "#fff"],
+        ["3 innings. Score as many runs as you can.", 16, "#fff"],
+        ["Tap or press SPACE to play", 20, "#a5d6a7"]
+      ]);
+    } else if (S.mode === "over") {
+      panel([
+        ["GAME OVER", 34, "#ffd54f"],
+        ["You scored " + S.runs + (S.runs === 1 ? " run" : " runs"), 22, "#fff"],
+        ["Best: " + best, 18, "#cfd8dc"],
+        ["Tap or press SPACE to play again", 18, "#a5d6a7"]
+      ]);
+    }
+  }
+
+  function frame(t) {
+    now = t;
+    update();
+    draw();
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener("keydown", function (e) {
+    if (e.code === "Space" || e.key === " ") {
+      e.preventDefault();
+      if (!e.repeat) { swing(); }
+    }
+  });
+  cv.addEventListener("pointerdown", function (e) {
+    e.preventDefault();
+    swing();
+  });
+
+  newGame();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
